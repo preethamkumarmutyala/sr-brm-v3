@@ -810,6 +810,10 @@ async function historyDb(env) {
       q("CREATE TABLE IF NOT EXISTS hist_riders (air TEXT PRIMARY KEY, name TEXT, rides INTEGER NOT NULL, last TEXT, club TEXT)"),   // one row per rider, so searching never reads every result
       q("CREATE TABLE IF NOT EXISTS hist_meta (k TEXT PRIMARY KEY, v INTEGER NOT NULL)")
     ]);
+    if (!(await d.prepare("SELECT v FROM hist_meta WHERE k='dates_fixed_1'").first())) {         // one-time repair: results saved with a placeholder date (1970) take the ride's calendar date
+      await d.prepare("UPDATE hist_results SET date = (SELECT e.date FROM hist_events e WHERE e.event_id = hist_results.event_id) WHERE date < '2010-01-01' AND EXISTS (SELECT 1 FROM hist_events e WHERE e.event_id = hist_results.event_id AND e.date >= '2010-01-01')").run();
+      await d.prepare("INSERT OR REPLACE INTO hist_meta (k, v) VALUES ('dates_fixed_1', 1)").run();
+    }
     if (!(await d.prepare("SELECT v FROM hist_meta WHERE k='riders_built'").first())) {      // one-time fill from the results already read
       await d.prepare("INSERT OR REPLACE INTO hist_riders (air, name, rides, last, club) SELECT air, max(name), count(*), max(date), max(club) FROM hist_results GROUP BY air").run();
       await d.prepare("INSERT OR REPLACE INTO hist_meta (k, v) VALUES ('riders_built', 1)").run();
@@ -841,6 +845,12 @@ async function backfillYear(d) {
   }
   await put(`backfill_${y}`, found); await put("backfill_tries", 0); await put("backfill_next", y - 1);
 }
+// The date on an event page is used unless it is obviously wrong (some pages carry placeholder dates such as 1970); then the calendar date is kept
+const rideDate = (pageDate, calendarDate) => {
+  if (!pageDate || pageDate < "2010-01-01") return calendarDate;
+  const gap = Math.abs(Date.parse(pageDate) - Date.parse(calendarDate)) / 864e5;
+  return gap > 60 ? calendarDate : pageDate;
+};
 async function runHistoryScan(env, ctx) {
   const d = await historyDb(env);
   if (!d) return;
@@ -883,7 +893,7 @@ async function runHistoryScan(env, ctx) {
       for (const r of ev.riders) {
         const air = airNorm(r.air);
         if (air) stmts.push(d.prepare("INSERT OR REPLACE INTO hist_results (air, event_id, name, date, distance, club, result, medal) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
-          .bind(air, e.event_id, r.name, ev.date || e.date, ev.distance || e.distance, r.club || e.club, r.result || "", r.medal || ""));
+          .bind(air, e.event_id, rideDate(ev.date, e.date), ev.distance || e.distance, r.club || e.club, r.result || "", r.medal || ""));
       }
       for (const r of ev.riders) {
         const air = airNorm(r.air);
