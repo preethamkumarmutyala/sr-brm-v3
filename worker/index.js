@@ -946,6 +946,16 @@ async function handleHistory(request, env, air, ctx) {
     const next = (await d.prepare("SELECT v FROM hist_meta WHERE k='backfill_next'").first())?.v;
     return json(request, { events: s.results, results: t.n, riders: t.riders, writesToday: (await d.prepare("SELECT v FROM hist_meta WHERE k=?").bind(`w_${new Date().toISOString().slice(0, 10).replace(/-/g, "")}`).first())?.v || 0, dailyBudget: Number(env.HISTORY_DAILY_WRITES) || 40000, olderSeasons: { nextYear: next ?? null, done: next !== undefined && next < HISTORY_MIN_YEAR, ridesFoundByYear: Object.fromEntries(bf.map(x => [x.k.slice(9), x.v])) } }, 200, { "Cache-Control": "no-store" });
   }
+  if (air === "report") {                                           // read-only data check: nothing is written
+    const one = async (sql) => (await d.prepare(sql).all()).results;
+    return json(request, {
+      oddDates: await one("SELECT count(*) n, min(date) first FROM hist_results WHERE date < '2010-01-01'"),
+      perSeason: await one("SELECT CASE WHEN date >= '2025-01-01' THEN substr(date,1,4) WHEN date >= '2024-11-01' THEN '2023-2024' WHEN substr(date,6,2) >= '11' THEN substr(date,1,4) || '-' || (substr(date,1,4)+1) ELSE (substr(date,1,4)-1) || '-' || substr(date,1,4) END season, count(*) results, count(DISTINCT event_id) rides FROM hist_results GROUP BY season ORDER BY season DESC"),
+      emptyByYear: await one("SELECT substr(date,1,4) year, count(*) n FROM hist_events WHERE state='empty' GROUP BY year ORDER BY year DESC"),
+      emptyByClub: await one("SELECT club, count(*) n FROM hist_events WHERE state='empty' GROUP BY club ORDER BY n DESC LIMIT 15"),
+      emptySample: await one("SELECT event_id, date, distance, club FROM hist_events WHERE state='empty' ORDER BY date DESC LIMIT 25"),
+    }, 200, { "Cache-Control": "no-store" });
+  }
   if (air === "search") {                                           // type part of a name or AIR number, get a short list of riders
     const q = (new URL(request.url).searchParams.get("q") || "").trim().replace(/[%_\\]/g, "").slice(0, 40);
     if (q.length < 2) return json(request, { riders: [] }, 200, { "Cache-Control": "no-store" });
